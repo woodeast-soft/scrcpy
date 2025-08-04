@@ -3,6 +3,7 @@ package com.genymobile.scrcpy.device;
 import com.genymobile.scrcpy.audio.AudioCodec;
 import com.genymobile.scrcpy.util.Codec;
 import com.genymobile.scrcpy.util.IO;
+import com.genymobile.scrcpy.util.Ln;
 
 import android.media.MediaCodec;
 
@@ -11,11 +12,20 @@ import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.Arrays;
+import java.util.concurrent.atomic.AtomicInteger;
+
+import okhttp3.OkHttpClient;
+import okhttp3.Request;
+import okhttp3.WebSocket;
+import okhttp3.WebSocketListener;
+import okio.ByteString;
 
 public final class Streamer {
 
     private static final long PACKET_FLAG_CONFIG = 1L << 63;
     private static final long PACKET_FLAG_KEY_FRAME = 1L << 62;
+    private static final int RECONN_DELAY_SEC = 2;
+    private static final int RECONN_MAX_RETRY_COUNT = 1;
 
     private final FileDescriptor fd;
     private final Codec codec;
@@ -23,6 +33,17 @@ public final class Streamer {
     private final boolean sendFrameMeta;
 
     private final ByteBuffer headerBuffer = ByteBuffer.allocate(12);
+    private static AtomicInteger retryConnCount = new AtomicInteger(0);
+
+    // WebSocket client fields
+    private static OkHttpClient client = new OkHttpClient();
+    private static WebSocket webSocket;
+
+    public interface WebSocketMessageListener {
+        void onWebSocketMessage(String message);
+    }
+
+    public static WebSocketMessageListener messageListener;
 
     public Streamer(FileDescriptor fd, Codec codec, boolean sendCodecMeta, boolean sendFrameMeta) {
         this.fd = fd;
@@ -35,12 +56,81 @@ public final class Streamer {
         return codec;
     }
 
+    public static void initWebSocket(String wsEndPoint, int scid, String sn) {
+        // Create WebSocket request
+        Request request = new Request.Builder().url("ws://" + wsEndPoint + "/ws_android?id=" + scid + "&sn=" + sn).build();
+        Ln.i("===========scrcpy==========");
+        Ln.i("WebSocket connecting to: " + request.url());
+        
+        WebSocketListener webSocketListener = new WebSocketListener() {
+            @Override
+            public void onOpen(WebSocket webSocket, okhttp3.Response response) {
+                Ln.i("WebSocket connected");
+                retryConnCount.set(0);
+            }
+
+            @Override
+            public void onMessage(WebSocket webSocket, String text) {
+                if (messageListener != null) {
+                    messageListener.onWebSocketMessage(text);
+                }
+            }
+
+            @Override
+            public void onClosing(WebSocket webSocket, int code, String reason) {
+                Ln.i("WebSocket closing: " + reason);
+            }
+
+            @Override
+            public void onClosed(WebSocket webSocket, int code, String reason) {
+                Ln.i("WebSocket closed: " + reason);
+                System.exit(0);
+            }
+
+            @Override
+            public void onFailure(WebSocket webSocket, Throwable t, okhttp3.Response response) {
+                Ln.i("WebSocket connection failed, retry count: " + retryConnCount.get());
+                if (retryConnCount.get() > RECONN_MAX_RETRY_COUNT) {
+                    Ln.i("WebSocket connection failed max retries exceeded, stopping service");
+                    System.exit(0);
+                } else {
+                    attemptReconnect(wsEndPoint, scid, sn);
+                }
+            }
+        };
+        
+        webSocket = client.newWebSocket(request, webSocketListener);
+    }
+
+    public static void attemptReconnect(String wsEndPoint, int scid, String sn) {
+        retryConnCount.set(retryConnCount.get() + 1);
+        Ln.i("Attempting reconnect in 2 seconds, attempt: " + retryConnCount.get());
+        try {
+            Thread.sleep(RECONN_DELAY_SEC * 1000);
+        } catch (InterruptedException e) {
+            // ignore
+        }
+        Ln.i("Reconnecting, attempt: " + retryConnCount.get());
+        if (webSocket != null) {
+            webSocket.cancel(); // Cancel any ongoing operations
+        }
+        initWebSocket(wsEndPoint, scid, sn);
+    }
+
+    public static void sendData(ByteBuffer data) {
+        if (webSocket != null) {
+            webSocket.send(ByteString.of(data));
+        } else {
+            Ln.e("WebSocket not connected, cannot send data");
+        }
+    }
+
     public void writeAudioHeader() throws IOException {
         if (sendCodecMeta) {
             ByteBuffer buffer = ByteBuffer.allocate(4);
             buffer.putInt(codec.getId());
             buffer.flip();
-            IO.writeFully(fd, buffer);
+            sendData(buffer);
         }
     }
 
@@ -51,7 +141,7 @@ public final class Streamer {
             buffer.putInt(videoSize.getWidth());
             buffer.putInt(videoSize.getHeight());
             buffer.flip();
-            IO.writeFully(fd, buffer);
+            sendData(buffer);
         }
     }
 
@@ -63,7 +153,7 @@ public final class Streamer {
         if (error) {
             code[3] = 1;
         }
-        IO.writeFully(fd, code, 0, code.length);
+        sendData(ByteBuffer.wrap(code));
     }
 
     public void writePacket(ByteBuffer buffer, long pts, boolean config, boolean keyFrame) throws IOException {
@@ -76,10 +166,10 @@ public final class Streamer {
         }
 
         if (sendFrameMeta) {
-            writeFrameMeta(fd, buffer.remaining(), pts, config, keyFrame);
+            writeFrameMeta(null, buffer.remaining(), pts, config, keyFrame);
         }
 
-        IO.writeFully(fd, buffer);
+        sendData(buffer);
     }
 
     public void writePacket(ByteBuffer codecBuffer, MediaCodec.BufferInfo bufferInfo) throws IOException {
@@ -105,7 +195,7 @@ public final class Streamer {
         headerBuffer.putLong(ptsAndFlags);
         headerBuffer.putInt(packetSize);
         headerBuffer.flip();
-        IO.writeFully(fd, headerBuffer);
+        sendData(headerBuffer);
     }
 
     private static void fixOpusConfigPacket(ByteBuffer buffer) throws IOException {

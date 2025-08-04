@@ -32,7 +32,9 @@ import java.io.File;
 import java.io.IOException;
 import java.lang.reflect.Field;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicLong;
 
 public final class Server {
 
@@ -101,43 +103,47 @@ public final class Server {
 
         List<AsyncProcessor> asyncProcessors = new ArrayList<>();
 
-        DesktopConnection connection = DesktopConnection.open(scid, tunnelForward, video, audio, control, sendDummyByte);
+//        DesktopConnection connection = DesktopConnection.open(scid, tunnelForward, video, audio, control, sendDummyByte);
         try {
-            if (options.getSendDeviceMeta()) {
-                connection.sendDeviceMeta(Device.getDeviceName());
-            }
+//            if (options.getSendDeviceMeta()) {
+//                connection.sendDeviceMeta(Device.getDeviceName());
+//            }
 
             Controller controller = null;
 
-            if (control) {
-                ControlChannel controlChannel = connection.getControlChannel();
-                controller = new Controller(controlChannel, cleanUp, options);
-                asyncProcessors.add(controller);
-            }
+//            if (control) {
+//                ControlChannel controlChannel = connection.getControlChannel();
+//                controller = new Controller(controlChannel, cleanUp, options);
+//                asyncProcessors.add(controller);
+//            }
 
-            if (audio) {
-                AudioCodec audioCodec = options.getAudioCodec();
-                AudioSource audioSource = options.getAudioSource();
-                AudioCapture audioCapture;
-                if (audioSource.isDirect()) {
-                    audioCapture = new AudioDirectCapture(audioSource);
-                } else {
-                    audioCapture = new AudioPlaybackCapture(options.getAudioDup());
-                }
-
-                Streamer audioStreamer = new Streamer(connection.getAudioFd(), audioCodec, options.getSendCodecMeta(), options.getSendFrameMeta());
-                AsyncProcessor audioRecorder;
-                if (audioCodec == AudioCodec.RAW) {
-                    audioRecorder = new AudioRawRecorder(audioCapture, audioStreamer);
-                } else {
-                    audioRecorder = new AudioEncoder(audioCapture, audioStreamer, options);
-                }
-                asyncProcessors.add(audioRecorder);
-            }
+//            if (audio) {
+//                AudioCodec audioCodec = options.getAudioCodec();
+//                AudioSource audioSource = options.getAudioSource();
+//                AudioCapture audioCapture;
+//                if (audioSource.isDirect()) {
+//                    audioCapture = new AudioDirectCapture(audioSource);
+//                } else {
+//                    audioCapture = new AudioPlaybackCapture(options.getAudioDup());
+//                }
+//
+//                Streamer audioStreamer = new Streamer(connection.getAudioFd(), audioCodec, options.getSendCodecMeta(), options.getSendFrameMeta());
+//                AsyncProcessor audioRecorder;
+//                if (audioCodec == AudioCodec.RAW) {
+//                    audioRecorder = new AudioRawRecorder(audioCapture, audioStreamer);
+//                } else {
+//                    audioRecorder = new AudioEncoder(audioCapture, audioStreamer, options);
+//                }
+//                asyncProcessors.add(audioRecorder);
+//            }
 
             if (video) {
-                Streamer videoStreamer = new Streamer(connection.getVideoFd(), options.getVideoCodec(), options.getSendCodecMeta(),
+                String wsEndpoint = options.getWsEndpoint();
+                String sn = options.getSn();
+                Streamer videoStreamer = new Streamer(null, options.getVideoCodec(), options.getSendCodecMeta(),
                         options.getSendFrameMeta());
+
+                Streamer.initWebSocket(wsEndpoint, scid, sn);
                 SurfaceCapture surfaceCapture;
                 if (options.getVideoSource() == VideoSource.DISPLAY) {
                     NewDisplay newDisplay = options.getNewDisplay();
@@ -151,6 +157,38 @@ public final class Server {
                     surfaceCapture = new CameraCapture(options);
                 }
                 SurfaceEncoder surfaceEncoder = new SurfaceEncoder(surfaceCapture, videoStreamer, options);
+
+                surfaceEncoder.pause(); // Start paused
+
+//                AtomicLong lastTickTime = new AtomicLong();
+//                AtomicLong lastBig = new AtomicLong();
+
+                Streamer.messageListener = message -> {
+                    String[] args = message.split("\\|");
+                    switch (args[0]) {
+//                        case "set": {
+//                            if (args.length >= 4) {
+//                                surfaceEncoder.resume();
+//                                surfaceEncoder.requestReset();
+//                            }
+//                            if (args.length >= 4 && Integer.parseInt(args[3]) >= 1280) {
+//                                lastBig.set(System.currentTimeMillis());
+//                            }
+//                            lastTickTime.set(System.currentTimeMillis());
+//                            break;
+//                        }
+                        case "request": {
+//                            lastTickTime.set(System.currentTimeMillis());
+                            surfaceEncoder.resume();
+                            surfaceEncoder.requestReset();
+                            break;
+                        }
+                    }
+                    Ln.i("WebSocket message: " + message);
+                };
+
+                Ln.i("WebSocket message listener configured and encoder initially paused");
+
                 asyncProcessors.add(surfaceEncoder);
 
                 if (controller != null) {
@@ -176,7 +214,7 @@ public final class Server {
 
             OpenGLRunner.quit(); // quit the OpenGL thread, if any
 
-            connection.shutdown();
+//            connection.shutdown();
 
             try {
                 if (cleanUp != null) {
@@ -190,7 +228,7 @@ public final class Server {
                 // ignore
             }
 
-            connection.close();
+//            connection.close();
         }
     }
 
@@ -231,7 +269,13 @@ public final class Server {
 
         prepareMainLooper();
 
+        Ln.i("Input arguments: " + Arrays.toString(args));
         Options options = Options.parse(args);
+        
+        String wsEndpoint = options.getWsEndpoint();
+        if (wsEndpoint != null && !wsEndpoint.isEmpty()) {
+            Ln.i("WebSocket endpoint: " + wsEndpoint);
+        }
 
         Ln.disableSystemStreams();
         Ln.initLogLevel(options.getLogLevel());

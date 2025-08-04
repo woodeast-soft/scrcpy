@@ -49,6 +49,7 @@ public class SurfaceEncoder implements AsyncProcessor {
 
     private Thread thread;
     private final AtomicBoolean stopped = new AtomicBoolean();
+    private final AtomicBoolean paused = new AtomicBoolean(false);
 
     private final CaptureReset reset = new CaptureReset();
 
@@ -60,6 +61,24 @@ public class SurfaceEncoder implements AsyncProcessor {
         this.codecOptions = options.getVideoCodecOptions();
         this.encoderName = options.getVideoEncoder();
         this.downsizeOnError = options.getDownsizeOnError();
+    }
+
+    // 暂停编码
+    public void pause() {
+        paused.set(true);
+    }
+
+    // 继续编码
+    public void resume() {
+        paused.set(false);
+        synchronized (paused) {
+            paused.notifyAll(); // 唤醒正在等待的编码线程
+        }
+    }
+
+    // 重置捕获 (替代旧版本的 requestReset)
+    public void requestReset() {
+        reset.reset();
     }
 
     private void streamCapture() throws IOException, ConfigurationException {
@@ -199,6 +218,18 @@ public class SurfaceEncoder implements AsyncProcessor {
 
         boolean eos;
         do {
+            // 检查是否暂停，如果暂停则等待
+            synchronized (paused) {
+                while (paused.get()) {
+                    try {
+                        paused.wait();
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        return;
+                    }
+                }
+            }
+
             int outputBufferId = codec.dequeueOutputBuffer(bufferInfo, -1);
             try {
                 eos = (bufferInfo.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0;
