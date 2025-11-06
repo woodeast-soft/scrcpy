@@ -22,6 +22,7 @@ import com.genymobile.scrcpy.video.NewDisplayCapture;
 import com.genymobile.scrcpy.video.ScreenCapture;
 import com.genymobile.scrcpy.video.SurfaceCapture;
 import com.genymobile.scrcpy.video.SurfaceEncoder;
+import com.genymobile.scrcpy.video.ScreenshotEncoder;
 import com.genymobile.scrcpy.video.VideoSource;
 
 import android.annotation.SuppressLint;
@@ -86,6 +87,14 @@ public final class Server {
             }
         }
 
+        // 检查是否为截图模式 - 完全独立的处理逻辑
+        boolean screenshotMode = options.getScreenshotMode();
+        if (screenshotMode) {
+            handleScreenshotMode(options);
+            return; // 截图完成后直接退出进程
+        }
+
+        // 原有的推流模式逻辑保持不变
         CleanUp cleanUp = null;
 
         if (options.getCleanup()) {
@@ -140,6 +149,8 @@ public final class Server {
             if (video) {
                 String wsEndpoint = options.getWsEndpoint();
                 String sn = options.getSn();
+                
+                // Normal video streaming mode
                 Streamer videoStreamer = new Streamer(null, options.getVideoCodec(), options.getSendCodecMeta(),
                         options.getSendFrameMeta());
 
@@ -232,6 +243,61 @@ public final class Server {
         }
     }
 
+    /**
+     * 处理截图模式 - 完全独立的进程逻辑
+     * 直接输出纯base64数据，供AndroidSwarm读取
+     */
+    private static void handleScreenshotMode(Options options) {
+        try {
+            Ln.i("Starting screenshot mode");
+            
+            // 创建截图专用的SurfaceCapture
+            SurfaceCapture surfaceCapture;
+            if (options.getVideoSource() == VideoSource.DISPLAY) {
+                NewDisplay newDisplay = options.getNewDisplay();
+                if (newDisplay != null) {
+                    surfaceCapture = new NewDisplayCapture(null, options);
+                } else {
+                    assert options.getDisplayId() != Device.DISPLAY_ID_NONE;
+                    surfaceCapture = new ScreenCapture(null, options);
+                }
+            } else {
+                surfaceCapture = new CameraCapture(options);
+            }
+            
+            // 创建截图专用的编码器
+            Streamer screenshotStreamer = new Streamer(null, options.getVideoCodec(), false, false);
+            ScreenshotEncoder screenshotEncoder = new ScreenshotEncoder(surfaceCapture, screenshotStreamer, options);
+            
+            // 执行截图
+            String base64Screenshot = screenshotEncoder.takeScreenshot();
+            
+            if (base64Screenshot != null && !base64Screenshot.isEmpty()) {
+                // 直接输出纯base64数据到标准输出，无前缀，供AndroidSwarm直接读取
+                System.out.println(base64Screenshot);
+                System.out.flush();
+                
+                // 日志输出到stderr，不影响stdout的纯净性
+                System.err.println("Screenshot captured: " + base64Screenshot.length() + " chars");
+                System.err.flush();
+            } else {
+                // 错误信息输出到stderr
+                System.err.println("Failed to capture screenshot");
+                System.err.flush();
+                // 返回非零退出码表示失败
+                System.exit(1);
+            }
+            
+        } catch (Exception e) {
+            // 错误信息输出到stderr
+            System.err.println("Screenshot error: " + e.getMessage());
+            System.err.flush();
+            // 返回非零退出码表示失败
+            System.exit(1);
+        }
+    }
+
+
     private static void prepareMainLooper() {
         // Like Looper.prepareMainLooper(), but with quitAllowed set to true
         Looper.prepare();
@@ -269,18 +335,28 @@ public final class Server {
 
         prepareMainLooper();
 
-        Ln.i("Input arguments: " + Arrays.toString(args));
+        // Parse options first to know if we are in screenshot mode before printing anything
         Options options = Options.parse(args);
-        
-        String wsEndpoint = options.getWsEndpoint();
-        if (wsEndpoint != null && !wsEndpoint.isEmpty()) {
-            Ln.i("WebSocket endpoint: " + wsEndpoint);
+        boolean screenshotMode = options.getScreenshotMode();
+
+        // In screenshot mode, avoid any logs to stdout and do not disable system streams,
+        // so that handleScreenshotMode() can print pure base64 to stdout.
+        if (!screenshotMode) {
+            Ln.i("Input arguments: " + Arrays.toString(args));
+            String wsEndpoint = options.getWsEndpoint();
+            if (wsEndpoint != null && !wsEndpoint.isEmpty()) {
+                Ln.i("WebSocket endpoint: " + wsEndpoint);
+            }
+            Ln.disableSystemStreams();
         }
 
-        Ln.disableSystemStreams();
-        Ln.initLogLevel(options.getLogLevel());
-
-        Ln.i("Device: [" + Build.MANUFACTURER + "] " + Build.BRAND + " " + Build.MODEL + " (Android " + Build.VERSION.RELEASE + ")");
+        if (screenshotMode) {
+            // Suppress INFO/DEBUG logs that go to stdout; only allow ERROR (to stderr)
+            Ln.initLogLevel(Ln.Level.ERROR);
+        } else {
+            Ln.initLogLevel(options.getLogLevel());
+            Ln.i("Device: [" + Build.MANUFACTURER + "] " + Build.BRAND + " " + Build.MODEL + " (Android " + Build.VERSION.RELEASE + ")");
+        }
 
         if (options.getList()) {
             if (options.getCleanup()) {

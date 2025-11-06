@@ -81,6 +81,7 @@ public class Options {
     private boolean sendCodecMeta = true; // write the codec metadata before the stream
     private String wsEndpoint; // WebSocket server endpoint for video streaming
     private String sn;
+    private boolean screenshotMode = false; // Single frame screenshot mode
 
     public Ln.Level getLogLevel() {
         return logLevel;
@@ -296,6 +297,10 @@ public class Options {
 
     public String getSn() {
         return sn;
+    }
+
+    public boolean getScreenshotMode() {
+        return screenshotMode;
     }
 
     @SuppressWarnings("MethodLength")
@@ -519,6 +524,9 @@ public class Options {
                 case "sn":
                     System.out.println("sn: " + value);
                     options.sn = value;
+                    break;
+                case "screenshot_mode":
+                    options.screenshotMode = Boolean.parseBoolean(value);
                     break;
                 case "raw_stream":
                     boolean rawStream = Boolean.parseBoolean(value);
